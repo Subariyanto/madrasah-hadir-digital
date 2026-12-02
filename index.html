@@ -979,7 +979,10 @@ async function mhdWaKirimMassal(kelasId,tanggal){
     return s.noWaOrtu && p && (p.status==='hadir'||p.status==='terlambat');
   });
   if(!target.length)return;
-  if(!mhdWaApiReady()){toast('Mode otomatis belum aktif di Pengaturan','error');return;}
+  if(!mhdWaApiReady()){
+    await mhdWaAutoAktivasi(true);
+    if(!mhdWaApiReady()){toast('Pengiriman otomatis belum siap di perangkat ini','error');return;}
+  }
   let ok=0,gagal=0;
   for(let i=0;i<target.length;i++){
     const s=target[i];
@@ -1026,6 +1029,57 @@ function mhdWaApiKey(){
   return String(s.waApiKey||mhdWaDeviceToken()||'').trim();
 }
 function mhdWaTerdaftar(){return !!mhdWaDeviceToken();}
+
+// ID perangkat stabil (per browser/HP), dipakai supaya aktivasi ulang tidak menggandakan token.
+var _MHD_WA_DKEY='mhd_wa_device_id_v1';
+function mhdWaDeviceId(){
+  try{
+    var id=localStorage.getItem(_MHD_WA_DKEY);
+    if(!id){
+      id='d'+Math.random().toString(36).slice(2,10)+Date.now().toString(36);
+      localStorage.setItem(_MHD_WA_DKEY,id);
+    }
+    return id;
+  }catch(e){return 'd0';}
+}
+
+// AKTIVASI OTOMATIS — pengguna lama tidak perlu mengetik apa pun.
+// Memakai kode lisensi madrasah yang sudah tersimpan di perangkat ini.
+var _mhdWaAutoBusy=false;
+async function mhdWaAutoAktivasi(silent){
+  if(mhdWaTerdaftar())return true;
+  if(_mhdWaAutoBusy)return false;
+  var url=mhdWaActivateUrl();
+  if(!url)return false;
+  var lis=null;
+  try{lis=DB.get('lisensi');}catch(e){}
+  if(!lis||!lis.kode)return false;
+  var kode=String(lis.kode);
+  // Kode khusus yang tidak ada di server: jangan dicoba.
+  if(kode==='TRIAL-LOCAL'||kode==='ADMIN-MASTER')return false;
+  _mhdWaAutoBusy=true;
+  try{
+    var namaPerangkat=String(lis.madrasah||lis.nama||'Perangkat Madrasah');
+    if(/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent))namaPerangkat+=' (HP)';
+    var res=await fetch(url,{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({code:kode,name:namaPerangkat,deviceId:mhdWaDeviceId()})
+    });
+    var j=null;try{j=await res.json()}catch(e){}
+    if(res.ok&&j&&j.token){
+      mhdWaSetDevice(j.token,namaPerangkat);
+      if(!silent)toast('Fitur WhatsApp otomatis aktif');
+      return true;
+    }
+    // Ditolak server (lisensi nonaktif/kadaluarsa): jangan ganggu pengguna.
+    return false;
+  }catch(e){
+    return false; // offline: dicoba lagi nanti otomatis
+  }finally{
+    _mhdWaAutoBusy=false;
+  }
+}
 function mhdWaActivateUrl(){return String(window.MHD_WA_ACTIVATE_URL||'').trim();}
 function mhdWaGatewayBase(){
   return String(mhdWaApiUrl()||window.MHD_WA_STATUS_URL||'').replace(/\/(send|status)\/?$/,'');
@@ -1086,6 +1140,11 @@ async function mhdWaSend(to,message){
   var url=mhdWaApiUrl();
   var key=mhdWaApiKey();
   if(!url)throw new Error('URL API WhatsApp belum diisi');
+  // Belum teraktivasi? Coba aktivasi otomatis diam-diam sebelum menyerah.
+  if(!key){
+    if(await mhdWaAutoAktivasi(true))key=mhdWaApiKey();
+  }
+  if(!key)throw new Error('perangkat belum teraktivasi');
   if(!to)throw new Error('nomor kosong');
   var headers={'Content-Type':'application/x-www-form-urlencoded'};
   if(key)headers['Authorization']=key;
@@ -1112,11 +1171,16 @@ async function mhdWaNotifSiswa(siswa,kelasNama,mode,tanggal,jam,elId){
   if(!no){paint('<span style="color:#d97706">\u26A0\uFE0F No. WA orang tua belum diisi \u2014 notifikasi tidak terkirim</span>');return false;}
   var statusWa=(mode==='pulang')?'Pulang':'Masuk';
   var msg=mhdWaFill(mhdWaSettings().waTemplate,siswa,kelasNama,statusWa,mhdWaDateID(tanggal),jam);
+  if(!mhdWaApiReady() && modeWa==='api' && !mhdWaApiKey()){
+    // Scan pertama setelah update: aktivasi otomatis dulu, tanpa mengganggu pengguna.
+    paint('<span style="color:#6b7280">\u{1F4F1} Menyiapkan pengiriman otomatis...</span>');
+    await mhdWaAutoAktivasi(true);
+  }
   if(!mhdWaApiReady()){
     if(modeWa==='api'){
       paint(mhdWaTerdaftar()
         ? '<span style="color:#d97706">\u26A0\uFE0F Pengiriman otomatis sedang nonaktif \u2014 pakai tombol WA manual di bawah</span>'
-        : '<span style="color:#d97706">\u26A0\uFE0F Perangkat ini belum diaktifkan. Buka Pengaturan \u2192 Aktivasi Perangkat. Sementara itu pakai tombol WA manual di bawah</span>');
+        : '<span style="color:#d97706">\u26A0\uFE0F Pengiriman otomatis belum siap untuk madrasah ini \u2014 pakai tombol WA manual di bawah</span>');
     }else{
       paint('<span style="color:#6b7280">\u{1F4F1} Mode manual \u2014 buka WhatsApp untuk mengirim</span>');
     }
@@ -3099,6 +3163,8 @@ function initApp(){
   _mhdShowAdminMenu();
   nav('home');
   _mhdCloudStart();
+  // Aktivasi WA otomatis: pengguna lama langsung bisa pakai fitur baru.
+  setTimeout(function(){ mhdWaAutoAktivasi(true); },1500);
 }
 
 // ===== BOOT =====
