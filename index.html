@@ -1242,6 +1242,15 @@ async function mhdWaPanelRefresh(){
         '<input id="waPairPhone" placeholder="62812xxxxxxx" style="max-width:170px;padding:6px 10px;font-size:12px">'+
         '<button class="btn btn-primary" style="font-size:12px" onclick="mhdWaPair()">Minta Kode</button></div>'+
       '<div id="waPairOut" style="font-size:13px;margin-top:8px"></div>';
+    // QR WhatsApp berganti tiap 60 detik \u2014 segarkan otomatis selama panel terbuka.
+    clearInterval(window._mhdWaQrTimer);
+    window._mhdWaQrTimer=setInterval(function(){
+      var img=document.getElementById('waQrImg');
+      if(!img){clearInterval(window._mhdWaQrTimer);window._mhdWaQrTimer=null;return;}
+      img.src=base+'/qr?token='+encodeURIComponent(key)+'&t='+Date.now();
+      img.onerror=function(){this.style.display='none';var e=document.getElementById('waQrErr');if(e)e.style.display='block';};
+      img.onload=function(){this.style.display='';var e=document.getElementById('waQrErr');if(e)e.style.display='none';};
+    },25000);
   }catch(e){
     el.innerHTML='<span style="color:#dc2626">Gagal menghubungi gateway: '+(e.message||'error')+'</span>';
   }
