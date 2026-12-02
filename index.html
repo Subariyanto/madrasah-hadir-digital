@@ -32,8 +32,9 @@
     var LEGACY_URL = 'https://mhd-sync.subariyantoss2.workers.dev';
     var DEFAULT_KEY = 'MHDKV-ba74e1455683940808630668';
     // Gateway WhatsApp (notifikasi otomatis ke orang tua). Bisa di-override dari Pengaturan.
+    // TIDAK ada token rahasia di file ini — perangkat mengaktifkan diri dengan kode aktivasi.
     window.MHD_WA_URL = 'https://api.pokjawasjember.com/mhd-wa/send';
-    window.MHD_WA_KEY = 'e3a72b0b9c67e80053b78437db79875620c27c4ea9ede3b8';
+    window.MHD_WA_ACTIVATE_URL = 'https://api.pokjawasjember.com/mhd-wa/activate';
     window.MHD_WA_STATUS_URL = 'https://api.pokjawasjember.com/mhd-wa/status';
     var qp = new URLSearchParams(location.search);
     if(qp.get('cloud')==='off'){
@@ -1011,22 +1012,30 @@ var _MHD_WA_LKEY='mhd_wa_log_v1';
 var _mhdWaFlushing=false;
 
 function mhdWaSettings(){return DB.get('settings')||{};}
-// URL & key efektif: pakai nilai dari Pengaturan, kalau kosong pakai default yang di-bundle.
-function mhdWaApiUrl(){
-  var s=mhdWaSettings();
-  return String(s.waApiUrl||window.MHD_WA_URL||'').trim();
+// Token perangkat: didapat sekali lewat aktivasi kode, disimpan di perangkat ini saja.
+var _MHD_WA_TKEY='mhd_wa_device_token_v1';
+var _MHD_WA_NKEY='mhd_wa_device_name_v1';
+function mhdWaDeviceToken(){try{return localStorage.getItem(_MHD_WA_TKEY)||''}catch(e){return ''}}
+function mhdWaDeviceName(){try{return localStorage.getItem(_MHD_WA_NKEY)||''}catch(e){return ''}}
+function mhdWaSetDevice(token,name){
+  try{localStorage.setItem(_MHD_WA_TKEY,token||'');localStorage.setItem(_MHD_WA_NKEY,name||'');}catch(e){}
 }
+// Kalau admin mengisi token sendiri di Pengaturan, itu yang dipakai; kalau tidak, token perangkat.
 function mhdWaApiKey(){
   var s=mhdWaSettings();
-  return String(s.waApiKey||window.MHD_WA_KEY||'').trim();
+  return String(s.waApiKey||mhdWaDeviceToken()||'').trim();
+}
+function mhdWaTerdaftar(){return !!mhdWaDeviceToken();}
+function mhdWaActivateUrl(){return String(window.MHD_WA_ACTIVATE_URL||'').trim();}
+function mhdWaGatewayBase(){
+  return String(mhdWaApiUrl()||window.MHD_WA_STATUS_URL||'').replace(/\/(send|status)\/?$/,'');
 }
 function mhdWaActive(){
   var v=mhdWaSettings().waApiActive;
   return v===undefined?true:!!v;
 }
 function mhdWaApiReady(){
-  var s=mhdWaSettings();
-  return !!(mhdWaMode()==='api' && mhdWaActive() && mhdWaApiUrl());
+  return !!(mhdWaMode()==='api' && mhdWaActive() && mhdWaApiUrl() && mhdWaApiKey());
 }
 function mhdWaMode(){return mhdWaSettings().waMode||'api';}
 function mhdWaNumber(no){
@@ -1105,7 +1114,9 @@ async function mhdWaNotifSiswa(siswa,kelasNama,mode,tanggal,jam,elId){
   var msg=mhdWaFill(mhdWaSettings().waTemplate,siswa,kelasNama,statusWa,mhdWaDateID(tanggal),jam);
   if(!mhdWaApiReady()){
     if(modeWa==='api'){
-      paint('<span style="color:#d97706">\u26A0\uFE0F Mode otomatis belum siap (URL/API Key/toggle) \u2014 pakai tombol WA manual</span>');
+      paint(mhdWaTerdaftar()
+        ? '<span style="color:#d97706">\u26A0\uFE0F Pengiriman otomatis sedang nonaktif \u2014 pakai tombol WA manual di bawah</span>'
+        : '<span style="color:#d97706">\u26A0\uFE0F Perangkat ini belum diaktifkan. Buka Pengaturan \u2192 Aktivasi Perangkat. Sementara itu pakai tombol WA manual di bawah</span>');
     }else{
       paint('<span style="color:#6b7280">\u{1F4F1} Mode manual \u2014 buka WhatsApp untuk mengirim</span>');
     }
@@ -1167,28 +1178,62 @@ function _mhdWaQueueInfoHtml(){
     '<button class="btn btn-secondary" style="padding:2px 8px;font-size:11px;margin-left:6px" onclick="mhdWaFlushQueue(false)">Kirim Sekarang</button>';
 }
 
+// ===== Aktivasi perangkat (sekali per HP/komputer) =====
+async function mhdWaAktivasi(){
+  var out=document.getElementById('waActResult');
+  function paint(h){if(out)out.innerHTML=h;}
+  var code=String((document.getElementById('setWaActCode')||{}).value||'').trim();
+  var name=String((document.getElementById('setWaActName')||{}).value||'').trim()||('Perangkat '+new Date().toLocaleDateString('id-ID'));
+  if(!code){paint('<span style="color:#dc2626">\u274C Kode aktivasi belum diisi</span>');return;}
+  var url=mhdWaActivateUrl();
+  if(!url){paint('<span style="color:#dc2626">\u274C Endpoint aktivasi tidak tersedia</span>');return;}
+  paint('<span style="color:#6b7280">\u23F3 Mengaktifkan perangkat...</span>');
+  try{
+    var res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code,name:name})});
+    var j=null;try{j=await res.json()}catch(e){}
+    if(res.status===429){paint('<span style="color:#dc2626">\u274C Terlalu banyak percobaan. Tunggu 10 menit lalu coba lagi.</span>');return;}
+    if(res.status===401){paint('<span style="color:#dc2626">\u274C Kode aktivasi salah. Periksa kembali huruf/angkanya.</span>');return;}
+    if(!res.ok||!j||!j.token){paint('<span style="color:#dc2626">\u274C Gagal aktivasi: '+((j&&j.reason)||('HTTP '+res.status))+'</span>');return;}
+    mhdWaSetDevice(j.token,name);
+    paint('<span style="color:#15803d">\u2705 Perangkat berhasil diaktifkan. Memuat ulang...</span>');
+    setTimeout(function(){toast('Perangkat aktif \u2014 notifikasi WA siap dikirim otomatis');renderPage('pengaturan');},1200);
+  }catch(e){
+    paint('<span style="color:#dc2626">\u274C Tidak bisa menghubungi server: '+(e.message||'error')+'</span>');
+  }
+}
+
+function mhdWaResetPerangkat(){
+  if(!confirm('Hapus aktivasi perangkat ini? Notifikasi WA akan berhenti sampai diaktifkan ulang.'))return;
+  mhdWaSetDevice('','');
+  toast('Aktivasi perangkat dihapus');
+  renderPage('pengaturan');
+}
+
 async function mhdWaTestKoneksi(){
   var el=document.getElementById('waTestResult');
   function paint(html){if(el)el.innerHTML=html;}
-  var url=(document.getElementById('setWaApiUrl')||{}).value||'';
-  var key=(document.getElementById('setWaApiKey')||{}).value||'';
   var aktif=document.getElementById('setWaApiActive')&&document.getElementById('setWaApiActive').checked;
-  if(!String(url).trim()){paint('<span style="color:#dc2626">\u274C URL API belum diisi</span>');return;}
-  if(!aktif){paint('<span style="color:#d97706">\u26A0\uFE0F Centang "API Aktif" dulu agar pengiriman otomatis berjalan</span>');return;}
-  paint('<span style="color:#6b7280">\u23F3 Memeriksa gateway...</span>');
-  // Simpan dulu supaya fungsi pengirim memakai nilai terbaru
+  var adminKey=String((document.getElementById('setWaApiKey')||{}).value||'').trim();
+  if(!aktif){paint('<span style="color:#d97706">\u26A0\uFE0F Centang "Pengiriman otomatis aktif" dulu</span>');return;}
+  // Simpan URL/opsi, tapi JANGAN menimpa token perangkat.
   var s=DB.get('settings')||{};
-  s.waApiUrl=url;s.waApiKey=key;s.waApiActive=aktif;s.waMode='api';
+  var adminUrl=String((document.getElementById('setWaApiUrl')||{}).value||'').trim();
+  if(adminUrl)s.waApiUrl=adminUrl;
+  if(adminKey)s.waApiKey=adminKey;
+  s.waApiActive=aktif;s.waMode='api';
   DB.set('settings',s);
-  // Cek status gateway (endpoint ringan, tidak mengirim pesan)
-  var base=String(url).replace(/\/send\/?$/,'');
+  var key=mhdWaApiKey();
+  if(!key){paint('<span style="color:#dc2626">\u274C Perangkat ini belum diaktifkan. Masukkan kode aktivasi di atas.</span>');return;}
+  paint('<span style="color:#6b7280">\u23F3 Memeriksa gateway...</span>');
+  var base=mhdWaGatewayBase();
   try{
-    var res=await fetch(base+'/status',{headers:key?{'Authorization':key}:{}});
+    var res=await fetch(base+'/status',{headers:{'Authorization':key}});
     var j=null;try{j=await res.json()}catch(e){}
-    if(res.status===401||res.status===403){paint('<span style="color:#dc2626">\u274C Terhubung, tapi API Key ditolak (HTTP '+res.status+')</span>');return;}
+    if(res.status===401){paint('<span style="color:#dc2626">\u274C Token perangkat ditolak. Aktivasi ulang perangkat ini.</span>');return;}
+    if(res.status===429){paint('<span style="color:#d97706">\u26A0\uFE0F Terlalu sering memeriksa. Coba lagi sebentar.</span>');return;}
     if(!res.ok){paint('<span style="color:#dc2626">\u274C Gateway membalas HTTP '+res.status+'</span>');return;}
     if(j&&j.state==='ready'){
-      paint('<span style="color:#15803d">\u2705 Gateway siap \u2014 nomor <b>'+String(j.me||'-').split('@')[0]+'</b> terhubung. Notifikasi akan terkirim otomatis.</span>');return;
+      paint('<span style="color:#15803d">\u2705 Gateway siap \u2014 nomor <b>'+String(j.me||'-').split('@')[0]+'</b> terhubung. Notifikasi terkirim otomatis.</span>');return;
     }
     if(j&&j.state==='logged_out'){
       paint('<span style="color:#dc2626">\u274C Sesi WhatsApp terputus. Klik "Hubungkan / Cek Nomor WhatsApp Pengirim" untuk tautkan ulang.</span>');return;
@@ -1214,8 +1259,8 @@ function mhdWaPanel(){
 async function mhdWaPanelRefresh(){
   var el=document.getElementById('waPanelBody');
   if(!el)return;
-  var base=String(window.MHD_WA_STATUS_URL||'').replace(/\/status$/,'');
-  var key=String((DB.get('settings')||{}).waApiKey||window.MHD_WA_KEY||'');
+  var base=mhdWaGatewayBase();
+  var key=mhdWaApiKey();
   if(!base){el.innerHTML='<span style="color:#dc2626">Gateway WhatsApp belum dikonfigurasi</span>';return;}
   try{
     var r=await fetch(base+'/status',{headers:{'Authorization':key}});
@@ -1260,8 +1305,8 @@ async function mhdWaPair(){
   var out=document.getElementById('waPairOut');
   var phone=(document.getElementById('waPairPhone')||{}).value||'';
   if(!String(phone).trim()){if(out)out.innerHTML='<span style="color:#dc2626">Isi nomor HP pengirim dulu</span>';return;}
-  var base=String(window.MHD_WA_STATUS_URL||'').replace(/\/status$/,'');
-  var key=String((DB.get('settings')||{}).waApiKey||window.MHD_WA_KEY||'');
+  var base=mhdWaGatewayBase();
+  var key=mhdWaApiKey();
   if(out)out.innerHTML='<span style="color:#6b7280">Meminta kode...</span>';
   try{
     var r=await fetch(base+'/pairing',{method:'POST',headers:{'Authorization':key,'Content-Type':'application/json'},body:JSON.stringify({phone:phone})});
@@ -1278,8 +1323,8 @@ async function mhdWaPair(){
 
 async function mhdWaLogoutOnly(){
   if(!confirm('Setel ulang sesi WhatsApp? Nomor pengirim harus ditautkan ulang.'))return;
-  var base=String(window.MHD_WA_STATUS_URL||'').replace(/\/status$/,'');
-  var key=String((DB.get('settings')||{}).waApiKey||window.MHD_WA_KEY||'');
+  var base=mhdWaGatewayBase();
+  var key=mhdWaApiKey();
   try{
     await fetch(base+'/logout',{method:'POST',headers:{'Authorization':key}});
     toast('Sesi disetel ulang. Silakan tautkan ulang.');
@@ -2284,7 +2329,7 @@ function renderPengaturan(){
   const lisensi=DB.get('lisensi')||{};
   const waTemplate=settings.waTemplate||"Assalamu'alaikum Bapak/Ibu Wali dari [Nama Siswa]. Kami informasikan bahwa ananda [Nama Siswa] kelas [Kelas] telah melakukan presensi [Status] pada tanggal [Tanggal] pukul [Jam]. Terima kasih.";
   const waMode=settings.waMode||'api';
-  const waApiKey=settings.waApiKey||window.MHD_WA_KEY||'';
+  const waApiKey=settings.waApiKey||mhdWaDeviceToken()||'';
   const waApiUrl=settings.waApiUrl||window.MHD_WA_URL||'';
   const waApiActive=settings.waApiActive===undefined?true:settings.waApiActive;
   return '<div class="card">'+
@@ -2318,11 +2363,29 @@ function renderPengaturan(){
   '<textarea id="setWaTemplate" rows="4" style="width:100%;padding:8px 12px;border:1px solid #d1d5db;border-radius:6px;font-size:13px;margin-bottom:8px;resize:vertical">'+waTemplate+'</textarea>'+
   '<p style="font-size:11px;color:#6b7280;margin:0 0 10px">Variabel: [Nama Siswa], [Kelas], [Status], [Tanggal], [Jam], [Nama Madrasah]</p>'+
   '<div id="waApiSettings" style="'+(waMode==='api'?'':'display:none;')+'background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:12px;margin-bottom:10px">'+
-    '<label style="font-size:13px;color:#374151">API Endpoint URL</label>'+
-    '<input id="setWaApiUrl" value="'+waApiUrl+'" placeholder="https://api.fonnte.com/send" style="margin-bottom:8px">'+
-    '<label style="font-size:13px;color:#374151">API Key / Token</label>'+
-    '<input id="setWaApiKey" value="'+waApiKey+'" placeholder="Masukkan API Key" style="margin-bottom:8px">'+
-    '<label style="font-size:13px;color:#374151"><input type="checkbox" id="setWaApiActive" '+(waApiActive?'checked':'')+' > API Aktif (centang agar benar-benar mengirim)</label>'+
+    '<div style="background:#fef3c7;border:1px solid #fcd34d;border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:11px;color:#92400e;line-height:1.5">'+
+      '<b>\u{1F512} Aktivasi Perangkat</b><br>Setiap HP/komputer yang akan mengirim notifikasi WA perlu diaktifkan sekali dengan kode aktivasi, supaya orang lain tidak bisa memakai gateway madrasah.'+
+    '</div>'+
+    (mhdWaTerdaftar()
+      ? '<div style="background:#dcfce7;border:1px solid #86efac;border-radius:6px;padding:8px 10px;margin-bottom:8px;font-size:12px;color:#166534">\u2705 Perangkat ini sudah aktif'+(mhdWaDeviceName()?': <b>'+mhdWaDeviceName()+'</b>':'')+'</div>'+
+        '<button class="btn btn-secondary" style="font-size:12px;margin-bottom:10px" onclick="mhdWaResetPerangkat()">\u{1F504} Aktivasi Ulang Perangkat Ini</button>'
+      : '<div style="margin-bottom:12px">'+
+          '<label style="font-size:12px;color:#374151">Kode Aktivasi</label>'+
+          '<input id="setWaActCode" placeholder="Kode dari pengelola" autocomplete="off" style="margin-bottom:6px;letter-spacing:1px;text-transform:uppercase">'+
+          '<label style="font-size:12px;color:#374151">Nama Perangkat</label>'+
+          '<input id="setWaActName" placeholder="Contoh: HP Pengawas" style="margin-bottom:6px">'+
+          '<button class="btn btn-primary" style="font-size:12px" onclick="mhdWaAktivasi()">\u{1F511} Aktifkan Perangkat Ini</button>'+
+          '<div id="waActResult" style="font-size:12px;margin-top:8px"></div>'+
+        '</div>')+
+    '<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:11px;color:#6b7280">Pengaturan lanjutan (administrator)</summary>'+
+      '<div style="padding-top:8px">'+
+        '<label style="font-size:12px;color:#374151">API Endpoint URL</label>'+
+        '<input id="setWaApiUrl" value="'+waApiUrl+'" placeholder="https://api.pokjawasjember.com/mhd-wa/send" style="margin-bottom:6px">'+
+        '<label style="font-size:12px;color:#374151">Token Admin (kosongkan bila memakai aktivasi perangkat)</label>'+
+        '<input id="setWaApiKey" value="'+waApiKey+'" placeholder="Kosongkan saja" style="margin-bottom:6px">'+
+      '</div>'+
+    '</details>'+
+    '<label style="font-size:13px;color:#374151"><input type="checkbox" id="setWaApiActive" '+(waApiActive?'checked':'')+' > Pengiriman otomatis aktif</label>'+
     '<div id="waTestResult" style="font-size:12px;margin-top:8px"></div>'+
   '</div>'+
   '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">'+
@@ -2459,11 +2522,14 @@ function saveWaSettings(){
   const settings=DB.get('settings')||{};
   settings.waMode=document.getElementById('setWaMode').value;
   settings.waTemplate=document.getElementById('setWaTemplate').value;
-  settings.waApiUrl=document.getElementById('setWaApiUrl')?document.getElementById('setWaApiUrl').value:'';
-  settings.waApiKey=document.getElementById('setWaApiKey')?document.getElementById('setWaApiKey').value:'';
-  settings.waApiActive=document.getElementById('setWaApiActive')?document.getElementById('setWaApiActive').checked:false;
+  var aUrl=document.getElementById('setWaApiUrl');
+  var aKey=document.getElementById('setWaApiKey');
+  if(aUrl&&String(aUrl.value).trim())settings.waApiUrl=aUrl.value.trim();
+  if(aKey&&String(aKey.value).trim())settings.waApiKey=aKey.value.trim();
+  settings.waApiActive=document.getElementById('setWaApiActive')?document.getElementById('setWaApiActive').checked:true;
   DB.set('settings',settings);
-  toast('Pengaturan WA berhasil disimpan!');
+  var aktifPerangkat=mhdWaTerdaftar()||settings.waApiKey;
+  toast(aktifPerangkat?'Pengaturan WA disimpan!':'Pengaturan disimpan \u2014 tapi perangkat ini belum diaktifkan');
 }
 async function saveCredentials(){
   const pass=document.getElementById('setPass').value||'';
